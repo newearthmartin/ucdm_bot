@@ -223,7 +223,7 @@ class CommandTests(TestCase):
         self.app._initialized = True  # avoids calling Telegram
         configure_handlers(self.app)
 
-    async def send(self, text, user, chat_type='group', chat_id=-100, sender_chat=None):
+    async def send(self, text, user, chat_type='group', chat_id=-100, sender_chat=None, edited=False):
         """:return: True if the command was denied"""
         self.update_id += 1
         self.send_message.reset_mock()
@@ -235,7 +235,8 @@ class CommandTests(TestCase):
             message['entities'] = [{'type': 'bot_command', 'offset': 0, 'length': len(text.split()[0])}]
         if sender_chat:
             message['sender_chat'] = {'id': sender_chat, 'type': 'channel', 'title': 'sender'}
-        await self.app.process_update(Update.de_json({'update_id': self.update_id, 'message': message}, self.app.bot))
+        update = {'update_id': self.update_id, 'edited_message' if edited else 'message': message}
+        await self.app.process_update(Update.de_json(update, self.app.bot))
         return any(call.kwargs.get('text') == self.DENIED for call in self.send_message.call_args_list)
 
     async def test_group_members_are_denied(self):
@@ -277,6 +278,31 @@ class CommandTests(TestCase):
         self.assertFalse(chat.is_calendar)
         self.assertEqual(chat.last_lesson_sent + 1, 6)
         self.send_today_shortly.assert_called_once()
+
+    async def test_edited_commands_are_ignored(self):
+        errors = []
+        self.app.add_error_handler(AsyncMock(side_effect=lambda _, context: errors.append(context.error)))
+        for chat_type, chat_id in [('private', 50), ('group', -100)]:
+            for command in self.COMMANDS:
+                with self.subTest(chat_type=chat_type, command=command):
+                    await self.send(command, self.ADMIN, chat_type, chat_id=chat_id, edited=True)
+                    self.send_message.assert_not_called()
+        self.assertEqual(errors, [])
+        self.assertFalse(await Chat.objects.aexists())
+
+    async def test_edited_answer_is_ignored(self):
+        await self.send('/start', self.MEMBER, 'private', chat_id=50)
+        await self.send('Calendario', self.MEMBER, 'private', chat_id=50, edited=True)
+        self.send_today_shortly.assert_not_called()
+        await self.send('Calendario', self.MEMBER, 'private', chat_id=50)
+        self.send_today_shortly.assert_called_once()
+
+    async def test_is_group(self):
+        for chat_type, expected in [('private', False), ('group', True), ('supergroup', True)]:
+            with self.subTest(chat_type=chat_type):
+                await Chat.objects.all().adelete()
+                await self.send('/stop', self.ADMIN, chat_type)
+                self.assertEqual((await Chat.objects.aget()).is_group, expected)
 
     async def test_start_and_stop(self):
         await self.send('/start', self.MEMBER, 'private', chat_id=50)

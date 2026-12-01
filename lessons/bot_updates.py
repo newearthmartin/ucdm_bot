@@ -11,6 +11,8 @@ from . import bot as bot_module
 
 logger = logging.getLogger(__name__)
 
+GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
+
 
 class State(Enum):
     LESSON_MODE, LESSON_NUMBER, LESSON_LANGUAGE = range(1, 4)
@@ -44,7 +46,14 @@ def enum_regex(enum_type):
     return f'^({regex})$'
 
 
+async def ignore_update(_: Update, __: ContextTypes.DEFAULT_TYPE):
+    pass
+
+
 def configure_handlers(application: Application):
+    # only the first matching handler runs, so this keeps edited messages from reaching the rest
+    application.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, ignore_update))
+
     start_handler = ConversationHandler(
         entry_points=[CommandHandler('start', start_state), CommandHandler('modo', lesson_mode_state)],
         states={
@@ -86,7 +95,7 @@ def configure_handlers(application: Application):
 
 async def is_allowed(update: Update) -> bool:
     chat = update.effective_chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+    if chat.type not in GROUP_TYPES:
         return True
     sender_chat = update.effective_message.sender_chat
     if sender_chat:  # anonymous admins post as the group itself
@@ -276,7 +285,7 @@ def get_chat_id(update: Update) -> int | None:
 async def get_or_create_chat(update: Update):
     is_group = None
     message_chat = (update.message and update.message.chat) or (update.my_chat_member and update.my_chat_member.chat)
-    if message_chat and message_chat.type == ChatType.GROUP:
+    if message_chat and message_chat.type in GROUP_TYPES:
         is_group = True
     chat_id = get_chat_id(update)
     chat = await bot_module.get_chat(chat_id, is_group=is_group)
