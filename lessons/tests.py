@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 from django.test import SimpleTestCase, TestCase
 from telegram import Update, User
-from telegram.error import Forbidden
+from telegram.error import BadRequest, ChatMigrated, Forbidden, NetworkError, RetryAfter, TimedOut
 from telegram.ext import Application, ExtBot
 from . import bot as bot_module
 from .bot_updates import configure_handlers
@@ -107,12 +107,60 @@ class SendLessonTests(TestCase):
         await self.send(is_calendar=False, language='en')
         self.assertEqual(self.sent_texts(), ['en 0'])
 
-    async def test_blocked_by_user_stops_sending(self):
-        self.bot.send_message.side_effect = Forbidden('Forbidden: bot was blocked by the user')
+    async def test_forbidden_stops_sending(self):
+        for error in ['bot was blocked by the user', 'bot was kicked from the group chat', 'user is deactivated']:
+            with self.subTest(error=error):
+                await Chat.objects.all().adelete()
+                self.bot.send_message.side_effect = Forbidden(f'Forbidden: {error}')
+                chat = await self.send(is_calendar=False, last_lesson_sent=3)
+                self.assertFalse(chat.send_lesson)
+                self.assertIsNone(chat.last_sent)
+                self.assertEqual(chat.last_lesson_sent, 3)
+
+    async def test_temporary_error_leaves_lesson_unsent(self):
+        for error in [TimedOut(), NetworkError('Bad Gateway'), RetryAfter(30)]:
+            with self.subTest(error=error):
+                await Chat.objects.all().adelete()
+                self.bot.send_message.side_effect = error
+                chat = await self.send(is_calendar=False, last_lesson_sent=3)
+                self.assertTrue(chat.send_lesson)
+                self.assertIsNone(chat.last_sent)
+                self.assertEqual(chat.last_lesson_sent, 3)
+
+    async def test_temporary_error_is_retried(self):
+        self.bot.send_message.side_effect = TimedOut()
         chat = await self.send(is_calendar=False, last_lesson_sent=3)
-        self.assertFalse(chat.send_lesson)
-        self.assertIsNone(chat.last_sent)
-        self.assertEqual(chat.last_lesson_sent, 3)
+        self.bot.send_message.side_effect = None
+        self.bot.reset_mock()
+        with patch('lessons.bot.datetime') as mock_datetime:
+            mock_datetime.now.return_value = datetime(2026, 3, 10, 12)
+            await bot_module.try_send_all()
+            await bot_module.try_send_all()
+        await chat.arefresh_from_db()
+        self.assertEqual(self.sent_texts(), ['es 4'])
+        self.assertEqual(chat.last_lesson_sent, 4)
+
+    async def test_temporary_error_in_one_chat_does_not_affect_others(self):
+        await Chat.objects.acreate(chat_id=1, send_lesson=True, is_calendar=False)
+        await Chat.objects.acreate(chat_id=2, send_lesson=True, is_calendar=False)
+        self.bot.send_message.side_effect = [TimedOut(), None]
+        with patch('lessons.bot.datetime') as mock_datetime:
+            mock_datetime.now.return_value = datetime(2026, 3, 10, 12)
+            await bot_module.try_send_all()
+        self.assertIsNone((await Chat.objects.aget(chat_id=1)).last_sent)
+        self.assertIsNotNone((await Chat.objects.aget(chat_id=2)).last_sent)
+
+    async def test_permanent_error_continues_with_next_text(self):
+        for error in [BadRequest("Can't parse entities"), ChatMigrated(-1001)]:
+            with self.subTest(error=error), \
+                    patch('lessons.bot.get_day_texts', return_value=['intro', 'lesson']):
+                await Chat.objects.all().adelete()
+                self.bot.reset_mock()
+                self.bot.send_message.side_effect = [error, None]
+                chat = await self.send(is_calendar=False, last_lesson_sent=3)
+                self.assertEqual(self.sent_texts(), ['intro', 'lesson'])
+                self.assertTrue(chat.send_lesson)
+                self.assertEqual(chat.last_lesson_sent, 4)
 
     async def test_send_all_skips_stopped_and_already_sent(self):
         await Chat.objects.acreate(chat_id=1, send_lesson=True)

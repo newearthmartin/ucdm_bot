@@ -65,7 +65,7 @@ Single process, one asyncio loop (`ucdm.py` -> `lessons.bot_loop.run_bot_loop`) 
 
 Command flow lives in `bot_updates.py` as `ConversationHandler`s (`/start`, `/modo`, `/idioma`, `/stop`) plus one-shot shortcuts (`/cal`, `/leccion`, `/lesson`, per-language shortcuts). Handlers change the `Chat` row through helpers in `bot.py` (`set_lesson_mode`, `set_language`, `set_send_lesson`), which reset `last_sent` and call `send_today_shortly` (3s delayed task) to send immediately instead of waiting for the loop.
 
-Lesson selection (`bot.do_send_now`): calendar mode uses `workbook.get_day_lesson_number(today)`; otherwise `last_lesson_sent + 1`, wrapping to 0 outside 0-364. `send_lesson` updates `last_sent`/`last_lesson_sent` only after all texts of the day were sent. A "blocked by the user" `TelegramError` sets `send_lesson=False` for that chat.
+Lesson selection (`bot.do_send_now`): calendar mode uses `workbook.get_day_lesson_number(today)`; otherwise `last_lesson_sent + 1`, wrapping to 0 outside 0-364. `send_lesson` updates `last_sent`/`last_lesson_sent` after going through all texts of the day. On `Forbidden` (blocked, kicked) it sets `send_lesson=False` for that chat; `BadRequest`/`ChatMigrated` are logged and that text is skipped; any other `TelegramError` (e.g. timeouts) leaves the lesson unsent so the send loop retries it, which can repeat texts already delivered.
 
 Content: `workbook_structure.json` is a list indexed by 0-based day; each entry lists markdown files in `acim_workbook/<lang>/`. One day can be several files (intro/review days), each sent as separate message(s). Lesson text is Telegram legacy Markdown (`*bold*`, `_italic_`) sent with `ParseMode.MARKDOWN`, so unbalanced `*`/`_` makes Telegram reject the message.
 

@@ -4,7 +4,7 @@ from telegram import BotCommand
 from telegram.constants import ParseMode
 from datetime import datetime
 
-from telegram.error import TelegramError
+from telegram.error import BadRequest, ChatMigrated, Forbidden, TelegramError
 
 from .workbook import get_day_texts, get_day_lesson_number
 from .models import Chat
@@ -120,12 +120,16 @@ async def send_lesson(chat, lesson_number, language=None):
     for text in get_day_texts(lesson_number, language=language):
         try:
             await __send_lesson_text(chat.chat_id, text)
-        except TelegramError as e:
-            if 'blocked by the user' in str(e):
-                logger.warning(f'{chat} - Blocked by the user')
-                chat.send_lesson = False
-                await chat.asave()
-                return
+        except Forbidden as e:  # blocked by the user, kicked from the group, etc
+            logger.warning(f'{chat} - Cannot send, stopping lessons: {e}')
+            chat.send_lesson = False
+            await chat.asave()
+            return
+        except (BadRequest, ChatMigrated) as e:  # retrying would fail again, so continue with the next text
+            logger.warning(f'{chat} - Lesson {lesson_number + 1} rejected: {e}')
+        except TelegramError as e:  # not marked as sent, so send_all_loop retries it
+            logger.warning(f'{chat} - Lesson {lesson_number + 1} not sent: {e}')
+            return
     chat.last_sent = datetime.now().date()
     chat.last_lesson_sent = lesson_number
     await chat.asave()
