@@ -1,5 +1,6 @@
 import logging
 from enum import Enum
+from functools import wraps
 from django.conf import settings
 from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.constants import ChatMemberStatus, ParseMode, ChatType
@@ -84,6 +85,30 @@ def configure_handlers(application: Application):
         application.add_handler(language_handler)
 
 
+async def is_allowed(update: Update) -> bool:
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return True
+    sender_chat = update.effective_message.sender_chat
+    if sender_chat:  # anonymous admins post as the group itself
+        return sender_chat.id == chat.id
+    # get_chat_member is not guaranteed to work for other users unless the bot is admin
+    admins = await chat.get_administrators()
+    return update.effective_user.id in [admin.user.id for admin in admins]
+
+
+def admin_only(handler):
+    @wraps(handler)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        if await is_allowed(update):
+            return await handler(update, context)
+        logger.info(f'group_{update.effective_chat.id} - {handler.__name__} - not an admin')
+        await update.effective_message.reply_text('Solo los administradores del grupo pueden usar este comando.')
+        return ConversationHandler.END
+    return wrapper
+
+
+@admin_only
 async def start_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - start_state')
@@ -99,6 +124,7 @@ async def start_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     return State.LESSON_MODE
 
 
+@admin_only
 async def stop_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - stop_state')
@@ -113,6 +139,7 @@ def get_reply_markup(options, placeholder=None):
     return ReplyKeyboardMarkup([options], one_time_keyboard=True, input_field_placeholder=placeholder)
 
 
+@admin_only
 async def language_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     reply_markup = get_reply_markup([LessonLanguage.ES.value, LessonLanguage.EN.value], placeholder='¿Lenguaje?')
     chat = await get_or_create_chat(update)
@@ -146,6 +173,7 @@ async def already_set_language_message(update, language):
 
 
 def change_language_state_fn(language: LessonLanguage):
+    @admin_only
     async def change_language_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
         chat = await get_or_create_chat(update)
         lang_code = language.name.lower()
@@ -158,6 +186,7 @@ def change_language_state_fn(language: LessonLanguage):
     return change_language_state
 
 
+@admin_only
 async def calendar_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - calendar_state')
@@ -165,6 +194,7 @@ async def calendar_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     return ConversationHandler.END
 
 
+@admin_only
 async def lesson_mode_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - lesson_mode_state')
@@ -213,6 +243,7 @@ async def lesson_number_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> i
     return ConversationHandler.END
 
 
+@admin_only
 async def lesson_number_shortcut_state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - lesson_number_shortcut_state - {context.args}')
