@@ -49,13 +49,12 @@ ucdm.py has a shebang that specifies the django settings module
 
 ```bash
 ./manage.py migrate        # apply migrations to db.sqlite3
-./manage.py test           # Django test runner (lessons/tests.py is currently empty)
+./manage.py test lessons   # run this app's tests (plain `test` also loads marto_python, which fails to import)
 ./manage.py test lessons.tests.SomeTest.test_x   # single test
 ./ucdm_admin.sh            # runserver on :8000 for the Django admin
 ```
 
 - There is no linter configured.
-- `test.py` is a one-off script that converted lessons from an external checkout (hardcoded path) into `acim_workbook/en`, and `test_update.py` refreshes chat names via the live Telegram API. Neither is a test suite; don't run them casually.
 
 ## Architecture
 
