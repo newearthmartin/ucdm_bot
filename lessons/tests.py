@@ -1,3 +1,244 @@
-from django.test import TestCase
+import logging
+from datetime import date, datetime, timezone
+from unittest.mock import AsyncMock, Mock, patch
+from django.test import SimpleTestCase, TestCase
+from telegram import Update, User
+from telegram.error import Forbidden
+from telegram.ext import Application, ExtBot
+from . import bot as bot_module
+from .bot_updates import configure_handlers
+from .models import Chat
+from .workbook import get_day_lesson_number, get_day_texts
 
-# Create your tests here.
+
+def setUpModule():
+    logging.disable(logging.CRITICAL)
+
+
+def tearDownModule():
+    logging.disable(logging.NOTSET)
+
+
+class WorkbookTests(SimpleTestCase):
+    def test_day_lesson_number(self):
+        self.assertEqual(get_day_lesson_number(date(2026, 1, 1)), 0)
+        self.assertEqual(get_day_lesson_number(date(2026, 12, 31)), 364)
+
+    def test_day_lesson_number_leap_year(self):
+        self.assertEqual(get_day_lesson_number(date(2028, 12, 30)), 364)
+        self.assertEqual(get_day_lesson_number(date(2028, 12, 31)), 364)
+
+    def test_all_lessons_fit_in_telegram_messages(self):
+        for language in ['es', 'en']:
+            for day in range(365):
+                with self.subTest(language=language, day=day):
+                    texts = get_day_texts(day, language=language)
+                    self.assertTrue(texts)
+                    for text in texts:
+                        for message in bot_module.split_for_telegram(text):
+                            self.assertTrue(message.strip())
+                            self.assertLessEqual(len(message), 4096)
+
+
+class SplitForTelegramTests(SimpleTestCase):
+    def test_short_text_is_not_split(self):
+        self.assertEqual(bot_module.split_for_telegram('a\nb'), ['a\nb'])
+
+    def test_limit(self):
+        text = 'a' * 2000 + '\n' + 'b' * 2095
+        self.assertEqual(bot_module.split_for_telegram(text), [text])
+        self.assertEqual(len(bot_module.split_for_telegram(text + 'b')), 2)
+
+    def test_splits_at_lines_without_losing_text(self):
+        text = '\n'.join(str(i) * 100 for i in range(200))
+        parts = bot_module.split_for_telegram(text)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(part) <= 4096 for part in parts))
+        self.assertEqual('\n'.join(parts), text)
+
+
+class CanSendNowTests(SimpleTestCase):
+    def can_send_at(self, hour, last_sent=None):
+        with patch('lessons.bot.datetime') as mock_datetime:
+            mock_datetime.now.return_value = datetime(2026, 3, 10, hour, 30)
+            return bot_module.can_send_now(Chat(chat_id=1, last_sent=last_sent))
+
+    def test_hours(self):
+        for hour, expected in [(0, False), (7, False), (8, True), (22, True), (23, False)]:
+            with self.subTest(hour=hour):
+                self.assertEqual(self.can_send_at(hour), expected)
+
+    def test_only_once_a_day(self):
+        self.assertFalse(self.can_send_at(12, last_sent=date(2026, 3, 10)))
+        self.assertTrue(self.can_send_at(12, last_sent=date(2026, 3, 9)))
+
+
+class SendLessonTests(TestCase):
+    def setUp(self):
+        self.bot = self.enterContext(patch.object(bot_module, 'bot', AsyncMock()))
+        self.enterContext(patch('lessons.bot.get_day_texts', side_effect=lambda n, language: [f'{language} {n}']))
+
+    async def send(self, **kwargs):
+        chat = await Chat.objects.acreate(chat_id=1, send_lesson=True, **kwargs)
+        await bot_module.do_send_now(chat)
+        await chat.arefresh_from_db()
+        return chat
+
+    def sent_texts(self):
+        return [call.args[1] for call in self.bot.send_message.call_args_list]
+
+    async def test_calendar(self):
+        with patch('lessons.bot.get_day_lesson_number', return_value=41):
+            chat = await self.send(is_calendar=True, last_lesson_sent=3)
+        self.assertEqual(self.sent_texts(), ['es 41'])
+        self.assertEqual(chat.last_lesson_sent, 41)
+        self.assertEqual(chat.last_sent, date.today())
+
+    async def test_own_mode(self):
+        for last, expected in [(None, 0), (-1, 0), (0, 1), (363, 364), (364, 0)]:
+            with self.subTest(last=last):
+                await Chat.objects.all().adelete()
+                self.bot.reset_mock()
+                chat = await self.send(is_calendar=False, last_lesson_sent=last)
+                self.assertEqual(self.sent_texts(), [f'es {expected}'])
+                self.assertEqual(chat.last_lesson_sent, expected)
+
+    async def test_language(self):
+        await self.send(is_calendar=False, language='en')
+        self.assertEqual(self.sent_texts(), ['en 0'])
+
+    async def test_blocked_by_user_stops_sending(self):
+        self.bot.send_message.side_effect = Forbidden('Forbidden: bot was blocked by the user')
+        chat = await self.send(is_calendar=False, last_lesson_sent=3)
+        self.assertFalse(chat.send_lesson)
+        self.assertIsNone(chat.last_sent)
+        self.assertEqual(chat.last_lesson_sent, 3)
+
+    async def test_send_all_skips_stopped_and_already_sent(self):
+        await Chat.objects.acreate(chat_id=1, send_lesson=True)
+        await Chat.objects.acreate(chat_id=2, send_lesson=False)
+        await Chat.objects.acreate(chat_id=3, send_lesson=True, last_sent=date(2026, 3, 10))
+        with patch('lessons.bot.datetime') as mock_datetime:
+            mock_datetime.now.return_value = datetime(2026, 3, 10, 12)
+            await bot_module.try_send_all()
+        self.assertEqual([call.args[0] for call in self.bot.send_message.call_args_list], [1])
+
+
+class SettingsTests(TestCase):
+    def setUp(self):
+        self.send_today_shortly = self.enterContext(patch('lessons.bot.send_today_shortly'))
+
+    async def test_set_language_resends_same_lesson(self):
+        await Chat.objects.acreate(chat_id=1, is_calendar=False, last_lesson_sent=5, last_sent=date.today())
+        await bot_module.set_language(1, 'en')
+        chat = await Chat.objects.aget(chat_id=1)
+        self.assertEqual(chat.language, 'en')
+        self.assertIsNone(chat.last_sent)
+        self.assertEqual(chat.last_lesson_sent + 1, 5)
+        self.send_today_shortly.assert_called_once()
+
+    async def test_set_same_language_does_nothing(self):
+        await Chat.objects.acreate(chat_id=1, is_calendar=False, last_lesson_sent=5)
+        await bot_module.set_language(1, 'es')
+        self.assertEqual((await Chat.objects.aget(chat_id=1)).last_lesson_sent, 5)
+        self.send_today_shortly.assert_not_called()
+
+    async def test_set_language_calendar_keeps_last_lesson(self):
+        await Chat.objects.acreate(chat_id=1, is_calendar=True, last_lesson_sent=5)
+        await bot_module.set_language(1, 'en')
+        self.assertEqual((await Chat.objects.aget(chat_id=1)).last_lesson_sent, 5)
+
+    async def test_set_lesson_mode(self):
+        await bot_module.set_lesson_mode(1, False, lesson_number=0)
+        chat = await Chat.objects.aget(chat_id=1)
+        self.assertFalse(chat.is_calendar)
+        self.assertEqual(chat.last_lesson_sent, -1)
+        await bot_module.set_lesson_mode(1, True)
+        chat = await Chat.objects.aget(chat_id=1)
+        self.assertTrue(chat.is_calendar)
+        self.assertIsNone(chat.last_lesson_sent)
+
+
+class CommandTests(TestCase):
+    ADMIN, MEMBER, GROUP_ANONYMOUS_BOT = 1, 2, 1087968824
+    COMMANDS = ['/start', '/modo', '/idioma', '/stop', '/cal', '/leccion 5', '/lesson 5', '/es', '/en']
+    DENIED = 'Solo los administradores del grupo pueden usar este comando.'
+
+    def setUp(self):
+        self.send_today_shortly = self.enterContext(patch('lessons.bot.send_today_shortly'))
+        admins = AsyncMock(return_value=[Mock(user=Mock(id=self.ADMIN))])
+        self.get_admins = self.enterContext(patch.object(ExtBot, 'get_chat_administrators', admins))
+        self.send_message = self.enterContext(patch.object(ExtBot, 'send_message', AsyncMock()))
+        self.update_id = 0
+        self.app = Application.builder().token('1:test').build()
+        self.app.bot._bot_user = User(9, 'bot', True, username='bot')
+        self.app._initialized = True  # avoids calling Telegram
+        configure_handlers(self.app)
+
+    async def send(self, text, user, chat_type='group', chat_id=-100, sender_chat=None):
+        """:return: True if the command was denied"""
+        self.update_id += 1
+        self.send_message.reset_mock()
+        message = {
+            'message_id': self.update_id, 'date': int(datetime.now(timezone.utc).timestamp()), 'text': text,
+            'chat': {'id': chat_id, 'type': chat_type, 'title': 'title'},
+            'from': {'id': user, 'is_bot': False, 'first_name': 'name'}}
+        if text.startswith('/'):
+            message['entities'] = [{'type': 'bot_command', 'offset': 0, 'length': len(text.split()[0])}]
+        if sender_chat:
+            message['sender_chat'] = {'id': sender_chat, 'type': 'channel', 'title': 'sender'}
+        await self.app.process_update(Update.de_json({'update_id': self.update_id, 'message': message}, self.app.bot))
+        return any(call.kwargs.get('text') == self.DENIED for call in self.send_message.call_args_list)
+
+    async def test_group_members_are_denied(self):
+        for chat_type in ['group', 'supergroup']:
+            for command in self.COMMANDS:
+                with self.subTest(chat_type=chat_type, command=command):
+                    self.assertTrue(await self.send(command, self.MEMBER, chat_type))
+                    self.assertFalse(await Chat.objects.aexists())
+                    self.send_today_shortly.assert_not_called()
+
+    async def test_group_admins_are_allowed(self):
+        for chat_type in ['group', 'supergroup']:
+            for command in self.COMMANDS:
+                with self.subTest(chat_type=chat_type, command=command):
+                    await Chat.objects.all().adelete()
+                    self.assertFalse(await self.send(command, self.ADMIN, chat_type))
+                    self.assertTrue(await Chat.objects.aexists())
+
+    async def test_anonymous_admin_is_allowed(self):
+        self.assertFalse(await self.send('/stop', self.GROUP_ANONYMOUS_BOT, 'supergroup', sender_chat=-100))
+
+    async def test_sending_as_channel_is_denied(self):
+        self.assertTrue(await self.send('/stop', self.ADMIN, 'supergroup', sender_chat=-777))
+
+    async def test_private_chat_does_not_check_admins(self):
+        for command in self.COMMANDS:
+            with self.subTest(command=command):
+                self.assertFalse(await self.send(command, self.MEMBER, 'private', chat_id=50))
+        self.get_admins.assert_not_called()
+
+    async def test_member_does_not_interfere_with_admin_conversation(self):
+        await self.send('/start', self.ADMIN)
+        self.assertTrue(await self.send('/start', self.MEMBER))
+        await self.send('Calendario', self.MEMBER)
+        self.send_today_shortly.assert_not_called()
+        await self.send('Otra', self.ADMIN)
+        await self.send('7', self.ADMIN)
+        chat = await Chat.objects.aget(chat_id=-100)
+        self.assertFalse(chat.is_calendar)
+        self.assertEqual(chat.last_lesson_sent + 1, 6)
+        self.send_today_shortly.assert_called_once()
+
+    async def test_start_and_stop(self):
+        await self.send('/start', self.MEMBER, 'private', chat_id=50)
+        self.assertTrue((await Chat.objects.aget(chat_id=50)).send_lesson)
+        await self.send('/stop', self.MEMBER, 'private', chat_id=50)
+        self.assertFalse((await Chat.objects.aget(chat_id=50)).send_lesson)
+
+    async def test_invalid_lesson_number(self):
+        for command in ['/leccion', '/leccion 0', '/leccion 366', '/leccion x']:
+            with self.subTest(command=command):
+                await self.send(command, self.MEMBER, 'private', chat_id=50)
+                self.send_message.assert_called_once()
+        self.send_today_shortly.assert_not_called()
