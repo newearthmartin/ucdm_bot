@@ -30,7 +30,7 @@ class LessonLanguage(Enum):
 async def initialize_bot():
     if not bot_module.bot:
         logger.info('Initializing bot')
-        bot_module.application = Application.builder().token(settings.TELEGRAM_TOKEN).build()
+        bot_module.application = Application.builder().token(settings.TELEGRAM_TOKEN).read_timeout(20).write_timeout(20).connect_timeout(20).pool_timeout(20).build()
         configure_handlers(bot_module.application)
         await bot_module.application.initialize()
         bot_module.bot = bot_module.application.bot
