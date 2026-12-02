@@ -19,6 +19,7 @@ async def set_commands():
     logger.info('Setting bot commands')
     commands = [
         BotCommand('start', 'Comenzar a recibir las lecciones'),
+        BotCommand('leccion', 'Recibir la lección ahora'),
         BotCommand('modo', 'Configurar el modo de las lecciones (calendario o propia)'),
         BotCommand('idioma', 'Configurar el idioma de las lecciones'),
         BotCommand('stop', 'Dejar de recibir las lecciones'),
@@ -88,17 +89,22 @@ async def try_send_all():
     chats = [chat async for chat in Chat.objects.filter(send_lesson=True).all() if can_send_now(chat)]
     logger.info(f'Send all - {len(chats)} chats')
     for chat in chats:
-        if can_send_now(chat): await do_send_now(chat)
+        chat = await Chat.objects.filter(pk=chat.pk, send_lesson=True).afirst()  # may have changed during the pass
+        if chat and can_send_now(chat): await do_send_now(chat)
 
 
 async def do_send_now(chat):
+    """:return: True if the lesson was marked as sent"""
+    today = datetime.now().date()
     if chat.is_calendar:
-        lesson_number = get_day_lesson_number(datetime.now().date())
+        lesson_number = get_day_lesson_number(today)
+    elif not can_send_today(today, chat) and chat.last_lesson_sent is not None:  # already sent: repeat today's lesson
+        lesson_number = chat.last_lesson_sent
     else:
         lesson_number = (chat.last_lesson_sent + 1) if chat.last_lesson_sent is not None else 0
         if lesson_number < 0 or lesson_number > 364:
             lesson_number = 0
-    await send_lesson(chat, lesson_number, language=chat.language)
+    return await send_lesson(chat, lesson_number, language=chat.language)
 
 
 def can_send_now(chat):
@@ -116,6 +122,7 @@ def can_send_today(today, chat):
 
 
 async def send_lesson(chat, lesson_number, language=None):
+    """:return: True if the lesson was marked as sent"""
     logger.info(f'{chat} - Sending lesson {lesson_number + 1}')
     for text in get_day_texts(lesson_number, language=language):
         try:
@@ -124,15 +131,16 @@ async def send_lesson(chat, lesson_number, language=None):
             logger.warning(f'{chat} - Cannot send, stopping lessons: {e}')
             chat.send_lesson = False
             await chat.asave()
-            return
+            return False
         except (BadRequest, ChatMigrated) as e:  # retrying would fail again, so continue with the next text
             logger.warning(f'{chat} - Lesson {lesson_number + 1} rejected: {e}')
         except TelegramError as e:  # not marked as sent, so send_all_loop retries it
             logger.warning(f'{chat} - Lesson {lesson_number + 1} not sent: {e}')
-            return
+            return False
     chat.last_sent = datetime.now().date()
     chat.last_lesson_sent = lesson_number
     await chat.asave()
+    return True
 
 
 async def __send_lesson_text(chat_id, text):
