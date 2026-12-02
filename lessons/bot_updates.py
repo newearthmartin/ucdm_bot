@@ -4,6 +4,7 @@ from functools import wraps
 from django.conf import settings
 from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.constants import ChatMemberStatus, ParseMode, ChatType
+from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes, ConversationHandler, ChatMemberHandler, \
     MessageHandler, filters
 from . import bot as bot_module
@@ -58,7 +59,7 @@ def configure_handlers(application: Application):
         entry_points=[CommandHandler('start', start_state), CommandHandler('modo', lesson_mode_state)],
         states={
             State.LESSON_MODE: [MessageHandler(filters.Regex(enum_regex(LessonType)), lesson_set_mode_state)],
-            State.LESSON_NUMBER: [MessageHandler(filters.TEXT, lesson_number_state)]},
+            State.LESSON_NUMBER: [MessageHandler(filters.TEXT & ~filters.COMMAND, lesson_number_state)]},
         fallbacks=[CommandHandler('cancel', cancel_state)], conversation_timeout=10 * 60, allow_reentry=True
     )
     language_handler = ConversationHandler(
@@ -255,6 +256,13 @@ async def lesson_number_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> i
 async def lesson_number_shortcut_state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - lesson_number_shortcut_state - {context.args}')
+    if not context.args:
+        if not await bot_module.do_send_now(chat):
+            try:
+                await update.message.reply_text('No pude enviar la lección. Por favor intenta de nuevo con /leccion.')
+            except TelegramError as e:  # likely the same problem that made the lesson fail
+                logger.warning(f'{chat} - Cannot notify that the lesson was not sent: {e}')
+        return ConversationHandler.END
     try:
         number = int(context.args[0].strip()) if len(context.args) == 1 else None
     except ValueError:
