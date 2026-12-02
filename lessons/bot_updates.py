@@ -257,11 +257,7 @@ async def lesson_number_shortcut_state(update: Update, context: ContextTypes.DEF
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - lesson_number_shortcut_state - {context.args}')
     if not context.args:
-        if not await bot_module.do_send_now(chat):
-            try:
-                await update.message.reply_text('No pude enviar la lección. Por favor intenta de nuevo con /leccion.')
-            except TelegramError as e:  # likely the same problem that made the lesson fail
-                logger.warning(f'{chat} - Cannot notify that the lesson was not sent: {e}')
+        await send_now(update, chat)
         return ConversationHandler.END
     try:
         number = int(context.args[0].strip()) if len(context.args) == 1 else None
@@ -270,8 +266,17 @@ async def lesson_number_shortcut_state(update: Update, context: ContextTypes.DEF
     if number is None or number < 1 or number > 365:
         await update.message.reply_text("Por favor ingresa un número de 1 a 365 como argumento.")
         return ConversationHandler.END
-    await bot_module.set_lesson_mode(get_chat_id(update), False, lesson_number=number - 1)
+    chat = await bot_module.set_lesson_mode(chat.chat_id, False, lesson_number=number - 1, send_shortly=False)
+    await send_now(update, chat)
     return ConversationHandler.END
+
+
+async def send_now(update: Update, chat):
+    if not await bot_module.do_send_now(chat):
+        try:
+            await update.message.reply_text('No pude enviar la lección. Por favor intenta de nuevo con /leccion.')
+        except TelegramError as e:  # likely the same problem that made the lesson fail
+            logger.warning(f'{chat} - Cannot notify that the lesson was not sent: {e}')
 
 
 async def cancel_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:

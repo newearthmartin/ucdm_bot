@@ -58,7 +58,7 @@ async def get_chat(chat_id, is_group=None):
     return chat
 
 
-async def set_lesson_mode(chat_id, is_calendar, lesson_number=None):
+async def set_lesson_mode(chat_id, is_calendar, lesson_number=None, send_shortly=True):
     assert is_calendar or lesson_number is not None
     chat = await get_chat(chat_id)
     if is_calendar:
@@ -69,7 +69,8 @@ async def set_lesson_mode(chat_id, is_calendar, lesson_number=None):
         chat.last_lesson_sent = lesson_number - 1
     chat.last_sent = None
     await chat.asave()
-    send_today_shortly(chat)
+    if send_shortly: send_today_shortly(chat)
+    return chat
 
 
 async def set_language(chat_id, language):

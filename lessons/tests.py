@@ -421,3 +421,21 @@ class CommandTests(TestCase):
         await self.send('7', self.MEMBER, 'private', chat_id=50)
         self.send_today_shortly.assert_called_once()
         self.assertEqual((await Chat.objects.aget(chat_id=50)).last_lesson_sent, 5)
+
+    async def test_lesson_number_sends_now(self):
+        for command in ['/leccion 7', '/lesson 7']:
+            with self.subTest(command=command):
+                await Chat.objects.all().adelete()
+                self.do_send_now.reset_mock()
+                await Chat.objects.acreate(chat_id=50, last_lesson_sent=20, last_sent=date.today())
+                await self.send(command, self.MEMBER, 'private', chat_id=50)
+                self.do_send_now.assert_called_once()
+                chat = self.do_send_now.call_args.args[0]
+                self.assertEqual((chat.is_calendar, chat.last_lesson_sent, chat.last_sent), (False, 5, None))
+                self.send_message.assert_not_called()
+        self.send_today_shortly.assert_not_called()
+
+    async def test_lesson_number_not_sent_is_notified(self):
+        self.do_send_now.return_value = False
+        await self.send('/leccion 7', self.MEMBER, 'private', chat_id=50)
+        self.send_message.assert_called_once()
