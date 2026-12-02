@@ -73,17 +73,19 @@ async def set_lesson_mode(chat_id, is_calendar, lesson_number=None, send_shortly
     return chat
 
 
-async def set_language(chat_id, language):
+async def set_language(chat_id, language, send_shortly=True):
+    """:return: the chat, or None if the language was already set"""
     assert language is not None
     chat = await get_chat(chat_id)
     if chat.language == language:
-        return
+        return None
     chat.language = language
     chat.last_sent = None
     if not chat.is_calendar and chat.last_lesson_sent is not None:
         chat.last_lesson_sent -= 1  # FIXME: This is prone to errors, is there a better way to resend the same lesson?
     await chat.asave()
-    send_today_shortly(chat)
+    if send_shortly: send_today_shortly(chat)
+    return chat
 
 
 async def try_send_all():

@@ -190,7 +190,8 @@ def change_language_state_fn(language: LessonLanguage):
             await already_set_language_message(update, language)
             return ConversationHandler.END
         logger.info(f'{chat} - change language shortcut - {language.value}')
-        await bot_module.set_language(get_chat_id(update), lang_code)
+        chat = await bot_module.set_language(chat.chat_id, lang_code, send_shortly=False)
+        if chat: await send_now(update, chat)
         return ConversationHandler.END
     return change_language_state
 
@@ -199,7 +200,8 @@ def change_language_state_fn(language: LessonLanguage):
 async def calendar_state(update: Update, _: ContextTypes.DEFAULT_TYPE) -> int:
     chat = await get_or_create_chat(update)
     logger.info(f'{chat} - calendar_state')
-    await bot_module.set_lesson_mode(chat.chat_id, True)
+    chat = await bot_module.set_lesson_mode(chat.chat_id, True, send_shortly=False)
+    await send_now(update, chat)
     return ConversationHandler.END
 
 

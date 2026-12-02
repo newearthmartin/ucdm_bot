@@ -439,3 +439,32 @@ class CommandTests(TestCase):
         self.do_send_now.return_value = False
         await self.send('/leccion 7', self.MEMBER, 'private', chat_id=50)
         self.send_message.assert_called_once()
+
+    async def test_shortcuts_without_reply_send_now(self):
+        for command, expected in [('/cal', (True, None, 'en')), ('/en', (False, 3, 'en')), ('/es', (False, 3, 'es'))]:
+            with self.subTest(command=command):
+                await Chat.objects.all().adelete()
+                self.do_send_now.reset_mock()
+                language = 'es' if command == '/en' else 'en'
+                await Chat.objects.acreate(chat_id=50, is_calendar=False, language=language, last_lesson_sent=4,
+                                           last_sent=date.today())
+                await self.send(command, self.MEMBER, 'private', chat_id=50)
+                self.do_send_now.assert_called_once()
+                chat = self.do_send_now.call_args.args[0]
+                self.assertEqual((chat.is_calendar, chat.last_lesson_sent, chat.language), expected)
+                self.assertIsNone(chat.last_sent)
+                self.send_message.assert_not_called()
+        self.send_today_shortly.assert_not_called()
+
+    async def test_shortcuts_without_reply_notify_when_not_sent(self):
+        self.do_send_now.return_value = False
+        for command in ['/cal', '/en']:
+            with self.subTest(command=command):
+                await self.send(command, self.MEMBER, 'private', chat_id=50)
+                self.send_message.assert_called_once()
+
+    async def test_same_language_shortcut_does_not_send(self):
+        await Chat.objects.acreate(chat_id=50, language='es')
+        await self.send('/es', self.MEMBER, 'private', chat_id=50)
+        self.do_send_now.assert_not_called()
+        self.send_message.assert_called_once()
