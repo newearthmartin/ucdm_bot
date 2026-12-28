@@ -90,7 +90,7 @@ Content: `workbook_structure.json` is a list indexed by 0-based day; each entry 
 
 - Deployed on the `phoenix` host: `ssh phoenix`. App lives in `~/ucdm_bot`, logs go to `~/ucdm_bot/ucdm.log` (~100 MB; use `grep -a`, it contains binary bytes). Server time is America/Argentina/Buenos_Aires (-03).
 - Log lines for a chat look like `<time> INFO lessons.bot_updates - chat_<telegram_id>[_<username>] - <event>`; grep by chat id to trace a user. `sqlite3` CLI is not installed there; read `db.sqlite3` with Python `sqlite3` in read-only mode (`file:db.sqlite3?mode=ro`).
-- ERROR logs are emailed to the admins (`mail_admins` handler), e.g. `telegram.error.TimedOut` from handlers, since no `Application` error handler is registered.
+- ERROR logs are emailed to the admins (`mail_admins` handler), e.g. `telegram.error.TimedOut` from handlers, through `bot_updates.on_error`. `Forbidden` (bot blocked or kicked) is only logged as a warning there.
 
 ## Known Code Caveats
 

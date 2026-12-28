@@ -4,7 +4,7 @@ from functools import wraps
 from django.conf import settings
 from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.constants import ChatMemberStatus, ParseMode, ChatType
-from telegram.error import TelegramError
+from telegram.error import Forbidden, TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes, ConversationHandler, ChatMemberHandler, \
     MessageHandler, filters
 from . import bot as bot_module
@@ -51,7 +51,18 @@ async def ignore_update(_: Update, __: ContextTypes.DEFAULT_TYPE):
     pass
 
 
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat if isinstance(update, Update) else None
+    chat_str = f'chat_{chat.id}' if chat else 'no chat'
+    if isinstance(context.error, Forbidden):  # blocked by the user, kicked from the group, etc
+        logger.warning(f'{chat_str} - Cannot reply: {context.error}')
+    else:
+        logger.error(f'{chat_str} - Error handling update: {context.error!r}', exc_info=context.error)
+
+
 def configure_handlers(application: Application):
+    application.add_error_handler(on_error)
+
     # only the first matching handler runs, so this keeps edited messages from reaching the rest
     application.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, ignore_update))
 

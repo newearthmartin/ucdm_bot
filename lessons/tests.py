@@ -468,3 +468,22 @@ class CommandTests(TestCase):
         await self.send('/es', self.MEMBER, 'private', chat_id=50)
         self.do_send_now.assert_not_called()
         self.send_message.assert_called_once()
+
+    async def test_blocked_while_replying_is_not_an_error(self):
+        self.send_message.side_effect = Forbidden('Forbidden: bot was blocked by the user')
+        with patch('lessons.bot_updates.logger') as logger:
+            await self.send('/start', self.MEMBER, 'private', chat_id=50)
+        logger.warning.assert_called_once()
+        self.assertIn('chat_50', logger.warning.call_args.args[0])
+        logger.error.assert_not_called()
+        self.assertFalse((await Chat.objects.aget(chat_id=50)).send_lesson)
+
+    async def test_other_errors_while_replying_are_logged_as_errors(self):
+        for error in [TimedOut(), ValueError('x')]:
+            with self.subTest(error=error):
+                self.send_message.side_effect = error
+                with patch('lessons.bot_updates.logger') as logger:
+                    await self.send('/start', self.MEMBER, 'private', chat_id=50)
+                logger.warning.assert_not_called()
+                logger.error.assert_called_once()
+                self.assertIs(logger.error.call_args.kwargs['exc_info'], error)
