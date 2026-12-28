@@ -136,6 +136,7 @@ LOGGING = {
         },
     }
 }
+DEFAULT_EXCEPTION_REPORTER_FILTER = 'marto_python.exceptions.NoSettingsReporterFilter'  # no settings in error emails
 
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'America/Argentina/Buenos_Aires'
