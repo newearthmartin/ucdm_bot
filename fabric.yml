@@ -6,7 +6,7 @@ default:
 settings:
   app_dir: ~/ucdm_bot
   venv_script: . ucdm.sh
-  restart_script: sudo systemctl restart ucdm
+  restart_script: systemctl --user restart ucdm
   superuser_user: elmartus
   superuser_mail: martinmassera@gmail.com
 #  dump_data_models: sites newsletter ipn weebly multilanguage
