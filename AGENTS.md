@@ -77,6 +77,7 @@ Content: `workbook_structure.json` is a list indexed by 0-based day; each entry 
 - Respect Telegram's 4096-character message limit; use or update `split_for_telegram` instead of sending long text directly.
 - Avoid changing workbook markdown content unless the task is specifically about lesson text or structure.
 - Avoid broad refactors in `marto_python`; it is a shared local utility package and much of it is unrelated to this bot.
+- Commit messages: no attribution lines (e.g. `Co-Authored-By`), and keep everything in one line when possible.
 
 ## Operational Notes
 
